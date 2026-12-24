@@ -1,0 +1,26 @@
+﻿currency x: bignum = 0
+currency p: bignum = 0
+currency mult: bignum = 1
+
+generator g1 {
+    cost: 10 * 1.15 ^ owned
+    rate: 1 * mult
+    currency: x
+}
+
+generator g2 {
+    cost: 1e6 * 1.25 ^ owned
+    rate: 1e4 * mult
+    produces: g1
+}
+
+prestige p1 {
+    requires: x >= 1e50
+    gain: p += floor((x / 1e50) ^ 0.5)
+    reset: [x, g1, g2]
+    recalc: mult = 1 + p * 0.25
+}
+
+tick(dt: f64) {
+    x += g1.output() * dt
+}

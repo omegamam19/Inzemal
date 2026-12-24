@@ -1,0 +1,23 @@
+[package]
+name = "inzemal-core"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-allocation lexer and parser for the Inzemal incremental-game DSL"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "inzemal_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "inzemal"
+path = "src/main.rs"
+
+[dependencies]
+# Intentionally dependency-free: pure Rust std.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
