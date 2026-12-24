@@ -71,3 +71,7 @@ tick(dt: f64) {
 - **Zero-Copy Binary Snapshots:** Fixed-size little-endian state serialization with automatic `O(1)` offline progress catch-up on load.
 
 See [`SPEC.md`](SPEC.md) for the v0.1 language specification.
+
+## Watch out for
+
+- **Web Build is Currently In-Development, It might have easy issues. I Recommend using normal build Rust instead for now.**
