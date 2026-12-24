@@ -1,4 +1,4 @@
-﻿currency x: bignum = 0
+currency x: bignum = 0
 currency p: bignum = 0
 currency mult: bignum = 1
 

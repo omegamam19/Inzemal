@@ -1,0 +1,70 @@
+currency antimatter: bignum = 10
+currency dim_boost: bignum = 0
+currency mult: bignum = 1
+
+generator dim1 { cost: 10 * 1e3 ^ owned, rate: 1 * mult, currency: antimatter }
+generator dim2 { cost: 100 * 1e4 ^ owned, rate: 1 * mult, cost_currency: antimatter, produces: dim1 }
+generator dim3 { cost: 1e4 * 1e5 ^ owned, rate: 1 * mult, cost_currency: antimatter, produces: dim2 }
+generator dim4 { cost: 1e6 * 1e6 ^ owned, rate: 1 * mult, cost_currency: antimatter, produces: dim3 }
+generator dim5 { cost: 1e9 * 1e8 ^ owned, rate: 1 * mult, cost_currency: antimatter, produces: dim4 }
+generator dim6 { cost: 1e13 * 1e10 ^ owned, rate: 1 * mult, cost_currency: antimatter, produces: dim5 }
+generator dim7 { cost: 1e18 * 1e12 ^ owned, rate: 1 * mult, cost_currency: antimatter, produces: dim6 }
+generator dim8 { cost: 1e24 * 1e15 ^ owned, rate: 1 * mult, cost_currency: antimatter, produces: dim7 }
+
+upgrade tickspeed {
+    cost: 1e3 antimatter
+    max_level: 50
+    effect: dim1.rate *= 1.125
+}
+
+softcap am_cap {
+    target: antimatter
+    starts_at: 1e308
+    power: 0.5
+}
+
+milestone first_dim2 {
+    requires: dim2.owned >= 1
+    effect: dim1.rate *= 2.0
+}
+
+achievement million_am {
+    requires: antimatter >= 1e6
+    effect: dim1.rate *= 1.5
+}
+
+achievement first_boost {
+    requires: total_prestiges >= 1
+    effect: dim2.rate *= 2.0
+}
+
+autobuyer auto_dim1 {
+    target: dim1
+    interval: 0.1
+    mode: max
+    unlocked_by: first_dim2
+}
+
+autobuyer auto_dim2 {
+    target: dim2
+    interval: 0.25
+    mode: single
+    unlocked_by: first_dim2
+}
+
+challenge slow_dimensions {
+    goal: antimatter >= 1e40
+    handicap: rate_pow: 0.75
+    reward: mult *= 5.0
+}
+
+prestige boost {
+    requires: antimatter >= 1e50
+    gain: dim_boost += 1
+    reset: [antimatter, dim1, dim2, dim3, dim4, dim5, dim6, dim7, dim8, tickspeed]
+    recalc: mult = exp10(dim_boost * 0.3)
+}
+
+tick(dt: f64) {
+    antimatter += dim1.output() * dt
+}
