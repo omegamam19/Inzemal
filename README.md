@@ -71,12 +71,3 @@ tick(dt: f64) {
 - **Zero-Copy Binary Snapshots:** Fixed-size little-endian state serialization with automatic `O(1)` offline progress catch-up on load.
 
 See [`SPEC.md`](SPEC.md) for the v0.1 language specification.
-'@ | Out-File -FilePath README.md -Encoding utf8
-
-# 3. Initialize Git, commit, and push to GitHub
-git init
-git add .
-git commit -m "Initial release: Inzemal v0.1.0"
-git branch -M main
-git remote add origin https://github.com
-git push -u origin main
