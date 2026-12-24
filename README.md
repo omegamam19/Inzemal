@@ -70,7 +70,7 @@ tick(dt: f64) {
 - **Incremental Primitives:** `currency`, multi-tier `generator` chains (`produces:`), repeatable `upgrade` levels (`max_level:`), `autobuyer` timers, `challenge` handicaps/rewards, `softcap` rules, `milestone` & `achievement` bitmasks, and inlined custom `fn` helpers.
 - **Zero-Copy Binary Snapshots:** Fixed-size little-endian state serialization with automatic `O(1)` offline progress catch-up on load.
 
-See [`SPEC.md`](SPEC.md) for the v0.1 language specification.
+See [`SPEC.md`](SPEC.md) for the v0.2 language specification.
 
 ## Watch out for
 
