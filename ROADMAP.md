@@ -1,6 +1,6 @@
 # Roadmap
 
-Planned milestones for Inzemal beyond `v0.1.0`. The core design rule across every version is keeping the simulation layer zero-allocation and decoupled from rendering and plugins.
+Planned milestones for Inzemal beyond `v0.2.0`.
 
 ## v0.3 — Extended Number Tiers & Custom Plugins
 - **Opt-In Upper-Limit Tiers:** Additional stack-allocated number types (`hypernum` / ordinal towers) alongside `bignum` for games scaling past `10^(9.22 × 10^18)` without paying extra overhead in early-game math.
