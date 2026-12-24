@@ -1,6 +1,6 @@
 [package]
 name = "inzemal-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Zero-allocation lexer and parser for the Inzemal incremental-game DSL"
 license = "MIT OR Apache-2.0"

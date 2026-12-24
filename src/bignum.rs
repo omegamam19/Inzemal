@@ -76,6 +76,25 @@ impl BigNum {
         exponent: 0,
     };
 
+    #[inline(always)]
+    pub fn from_f64(val: f64) -> Self {
+        Self::normalized(val, 0).unwrap_or(Self::ZERO)
+    }
+
+    #[inline(always)]
+    pub fn to_f64(self) -> f64 {
+        if self.mantissa == 0.0 {
+            return 0.0;
+        }
+        if self.exponent > 308 {
+            return if self.mantissa.is_sign_negative() { f64::NEG_INFINITY } else { f64::INFINITY };
+        }
+        if self.exponent < -324 {
+            return 0.0;
+        }
+        self.mantissa * 10.0_f64.powi(self.exponent as i32)
+    }
+
     /// Creates a normalized `BigNum` without calling `libm::log10` or `libm::powi`.
     #[inline(always)]
     pub fn normalized(mut mantissa: f64, mut exponent: i64) -> Result<Self, BigNumParseError> {
@@ -89,11 +108,11 @@ impl BigNum {
 
         let abs = mantissa.abs();
         // Fast path: already normalized `[1.0, 10.0)`.
-        if abs >= 1.0 && abs < 10.0 {
+        if (1.0..10.0).contains(&abs) {
             return Ok(Self { mantissa, exponent });
         }
         // Hot-path multipliers `[10.0, 100.0)` and `[0.1, 1.0)`.
-        if abs >= 10.0 && abs < 100.0 {
+        if (10.0..100.0).contains(&abs) {
             mantissa *= 0.1;
             exponent = exponent
                 .checked_add(1)
@@ -106,7 +125,7 @@ impl BigNum {
             }
             return Ok(Self { mantissa, exponent });
         }
-        if abs >= 0.1 && abs < 1.0 {
+        if (0.1..1.0).contains(&abs) {
             mantissa *= 10.0;
             exponent = exponent
                 .checked_sub(1)
@@ -320,6 +339,36 @@ impl BigNum {
         Self::parse_bytes(s.as_bytes())
     }
 
+    /// Applies diminishing-returns power softcap when `self > start`:
+    /// `start * (self / start) ^ power` via exponent scaling with zero heap allocation.
+    #[inline(always)]
+    pub fn softcap(self, start: Self, power: Self) -> Self {
+        if self.mantissa <= 0.0 || start.mantissa <= 0.0 {
+            return self;
+        }
+        let gt = if self.exponent != start.exponent {
+            self.exponent > start.exponent
+        } else {
+            self.mantissa > start.mantissa
+        };
+        if !gt {
+            return self;
+        }
+        let p = if power.exponent >= 0 && power.exponent <= 16 {
+            power.mantissa * pow10_pos_u32(power.exponent as u32)
+        } else if power.exponent < 0 && power.exponent >= -16 {
+            power.mantissa * POW10_NEG[(-power.exponent) as usize]
+        } else {
+            0.0
+        };
+        let log_self = self.mantissa.log10() + self.exponent as f64;
+        let log_start = start.mantissa.log10() + start.exponent as f64;
+        let log_res = log_start + (log_self - log_start) * p;
+        let exp = log_res.floor();
+        let frac = log_res - exp;
+        Self::normalized(10_f64.powf(frac), exp as i64).unwrap_or(self)
+    }
+
     /// Formats this `BigNum` into a caller-owned 32-byte stack buffer with zero heap allocation.
     pub fn format_stack<'a>(&self, mode: Notation, buf: &'a mut [u8; 32]) -> &'a str {
         let mut w = StackBuf { buf, len: 0 };
@@ -337,7 +386,7 @@ impl BigNum {
         }
 
         // Small readable values in [0.001, 1000) except Logarithmic mode when >= 1.
-        if mode != Notation::Logarithmic && e >= -2 && e < 3 {
+        if mode != Notation::Logarithmic && (-2..3).contains(&e) {
             let val = if e >= 0 {
                 abs_m * pow10_pos_u32(e as u32)
             } else {

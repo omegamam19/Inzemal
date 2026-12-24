@@ -85,7 +85,7 @@ pub struct FnParam<'src> {
     pub span: Span,
 }
 
-/// `generator miner { cost: ..., rate: ..., currency: gold, cost_currency: gold, produces: gold }`
+/// `generator miner { cost: ..., rate: ..., currency: gold, cost_currency: gold, produces: gold, unlock: ... }`
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratorDecl<'src> {
     pub name: &'src str,
@@ -94,16 +94,21 @@ pub struct GeneratorDecl<'src> {
     pub currency: Option<&'src str>,
     pub cost_currency: Option<&'src str>,
     pub produces: Option<&'src str>,
+    pub unlock: Option<Expr<'src>>,
+    pub tab: Option<&'src str>,
     pub span: Span,
 }
 
-/// `upgrade steel_bits { cost: 250 gold, max_level: 10, effect: miner.rate *= 2.0 }`
+/// `upgrade steel_bits { cost: 250 gold, max_level: 10, cost_scale: 2.0, unlock: ..., effect: miner.rate *= 2.0 }`
 #[derive(Clone, Debug, PartialEq)]
 pub struct UpgradeDecl<'src> {
     pub name: &'src str,
     pub cost: Option<UpgradeCost<'src>>,
     pub max_level: Option<u64>,
+    pub cost_scale: Option<Expr<'src>>,
+    pub unlock: Option<Expr<'src>>,
     pub effect: Option<AssignStmt<'src>>,
+    pub tab: Option<&'src str>,
     pub span: Span,
 }
 
@@ -175,14 +180,16 @@ pub struct ChallengeDecl<'src> {
     pub span: Span,
 }
 
-/// `prestige ascend { requires: ..., gain: ..., reset: [...], recalc: ... }`
+/// `prestige ascend { requires: ..., unlock: ..., gain: ..., reset: [...], recalc: ... }`
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrestigeDecl<'src> {
     pub name: &'src str,
     pub requires: Option<Expr<'src>>,
+    pub unlock: Option<Expr<'src>>,
     pub gain: Option<AssignStmt<'src>>,
     pub reset: Vec<&'src str>,
     pub recalc: Option<AssignStmt<'src>>,
+    pub tab: Option<&'src str>,
     pub span: Span,
 }
 
@@ -263,6 +270,11 @@ pub enum ExprKind<'src> {
     BuyN {
         generator: &'src str,
         count: Box<Expr<'src>>,
+    },
+    Softcap {
+        value: Box<Expr<'src>>,
+        start: Box<Expr<'src>>,
+        power: Box<Expr<'src>>,
     },
     Member {
         object: Box<Expr<'src>>,

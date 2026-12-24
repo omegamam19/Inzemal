@@ -197,3 +197,11 @@ stack `BigNum` type:
 - See `examples/multitier_8.inz` for a complete 8-tier generator chain with
   repeatable upgrades, softcaps, milestones, achievements, autobuyers, a
   challenge, and built-in math formulas.
+
+## Inzemal v0.2 Additions
+
+- **Pure Functions (`fn`)**: `fn <name>(<param>: bignum | f64, ...) -> bignum | f64 { ... }`. Stack-only (`BigNum`/`f64`), zero heap allocations, static DFS cycle detection forbidding recursion, compiled to `#[inline(always)]` Rust functions.
+- **Inline `softcap` Expressions**: `softcap(<expr>, start: <expr>, power: <expr>)` (also accepts `starts_at:` or positional arguments). When `val > start`, evaluates `start * (val / start) ^ power` via `BigNum::softcap`. Top-level `softcap <name> { ... }` blocks remain supported.
+- **Multi-Tab Grouping (`tab`)**: `tab "<Label>" { ... }` wraps `generator`, `upgrade`, and `prestige` blocks. Ungrouped items default to `"Main"`. Children are flattened into SoA arrays with `tab` metadata (`TABS`, `GEN_TABS`, `UPG_TABS`, `PRESTIGE_TABS`) so zero-overhead iteration is preserved.
+- **Upgrade & Prestige Enhancements**: Multi-level upgrades accept `max_level: <int>` and `cost_scale: <expr>` (`base * cost_scale ^ level`). Generators, upgrades, and prestige layers accept `unlock: <expr>` gating visibility and purchase/ascend eligibility.
+- **Versioned Snapshots & Offline Catch-Up**: Binary snapshots prepend a 16-byte header `[magic: "INZ2" (4B)][version: u32 LE = 2 (4B)][schema_hash: u64 LE FNV-1a (8B)]`. `load_snapshot(&mut self, buf) -> bool` validates magic, version, and hash before mutating state. `load_snapshot_with_offline(&mut self, buf, now_unix_secs) -> Option<(u64, u64)>` invokes `tick_many` on valid loads.

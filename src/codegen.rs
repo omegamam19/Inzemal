@@ -93,6 +93,7 @@ impl<'src> CodegenCtx<'src> {
         self.milestones.iter().position(|m| m.name == name)
     }
 
+    #[allow(dead_code)]
     fn has_fn(&self, name: &str) -> bool {
         self.fns.iter().any(|f| f.name == name)
     }
@@ -132,6 +133,84 @@ impl<'src> CodegenCtx<'src> {
         self.challenges
             .iter()
             .any(|c| matches!(c.handicap, Some(ChallengeHandicap::RatePow(_))))
+    }
+
+    fn fn_decl(&self, name: &str) -> Option<&'src FnDecl<'src>> {
+        self.fns.iter().copied().find(|f| f.name == name)
+    }
+
+    /// Collects ordered unique UI tab labels across generators, upgrades, and prestiges.
+    /// Ungrouped top-level items default to `"Main"`.
+    fn tabs(&self) -> Vec<&'src str> {
+        let mut out = Vec::new();
+        let mut push_unique = |label: &'src str| {
+            if !out.contains(&label) {
+                out.push(label);
+            }
+        };
+        for g in &self.generators {
+            push_unique(g.tab.unwrap_or("Main"));
+        }
+        for u in &self.upgrades {
+            push_unique(u.tab.unwrap_or("Main"));
+        }
+        for p in &self.prestiges {
+            push_unique(p.tab.unwrap_or("Main"));
+        }
+        if out.is_empty() {
+            out.push("Main");
+        }
+        out
+    }
+
+    /// Deterministic 64-bit FNV-1a schema hash covering all persisted SoA arrays.
+    fn schema_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h ^= 0xff;
+            h = h.wrapping_mul(0x100000001b3);
+        };
+        mix(b"INZ2");
+        for c in &self.currencies {
+            mix(b"C");
+            mix(c.name.as_bytes());
+        }
+        for g in &self.generators {
+            mix(b"G");
+            mix(g.name.as_bytes());
+        }
+        if self.has_gen_chain() {
+            mix(b"CHAIN");
+        }
+        for u in &self.upgrades {
+            mix(b"U");
+            mix(u.name.as_bytes());
+        }
+        for m in &self.milestones {
+            mix(b"M");
+            mix(m.name.as_bytes());
+        }
+        for a in &self.achievements {
+            mix(b"A");
+            mix(a.name.as_bytes());
+        }
+        for ab in &self.autobuyers {
+            mix(b"AB");
+            mix(ab.name.as_bytes());
+        }
+        for ch in &self.challenges {
+            mix(b"CH");
+            mix(ch.name.as_bytes());
+        }
+        for p in &self.prestiges {
+            mix(b"P");
+            mix(p.name.as_bytes());
+        }
+        h
     }
 }
 
@@ -292,6 +371,11 @@ fn expr_reads_currencies(expr: &Expr<'_>, ctx: &CodegenCtx<'_>, out: &mut Vec<us
         ExprKind::Binary { lhs, rhs, .. } => {
             expr_reads_currencies(lhs, ctx, out);
             expr_reads_currencies(rhs, ctx, out);
+        }
+        ExprKind::Softcap { value, start, power } => {
+            expr_reads_currencies(value, ctx, out);
+            expr_reads_currencies(start, ctx, out);
+            expr_reads_currencies(power, ctx, out);
         }
         ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::BuyMax(_) | ExprKind::BuyN { .. } => {}
     }
@@ -542,6 +626,11 @@ pub fn generate_rust(program: &Program<'_>) -> String {
          \x20   #[inline(always)] pub fn max(a: Self, b: Self) -> Self { if a.ge(b) { a } else { b } }\n\
          \x20   #[inline(always)] pub fn clamp(x: Self, lo: Self, hi: Self) -> Self { Self::min(Self::max(x, lo), hi) }\n\
          \x20   #[inline(always)] pub fn lerp(a: Self, b: Self, t: Self) -> Self { a.add(b.sub(a).mul(t)) }\n\
+         \x20   /// Applies diminishing-returns power softcap when `self > start`: `start * (self / start) ^ power`.\n\
+         \x20   #[inline(always)] pub fn softcap(self, start: Self, power: Self) -> Self {\n\
+         \x20       if !self.gt(start) || start.m <= 0.0 || self.m <= 0.0 { return self; }\n\
+         \x20       start.mul(self.div(start).pow(power))\n\
+         \x20   }\n\
          \x20   #[inline(always)] pub fn ge(self, rhs: Self) -> bool {\n\
          \x20       if self.m == 0.0 && rhs.m == 0.0 { return true; }\n\
          \x20       if self.m >= 0.0 && rhs.m < 0.0 { return true; }\n\
@@ -661,21 +750,40 @@ pub fn generate_rust(program: &Program<'_>) -> String {
             .collect();
         let param_names: Vec<&str> = f.params.iter().map(|p| p.name).collect();
         let ret = rust_type(f.ret_ty);
+        let ret_is_f64 = f.ret_ty == Some(TypeName::F64);
         let _ = writeln!(
             out,
             "#[inline(always)]\npub fn {}({}) -> {ret} {{",
             f.name,
             params.join(", ")
         );
+        // Convert scalar `f64` parameters into stack `BigNum` locals when used inside `BigNum` expressions.
+        for p in &f.params {
+            if p.ty == Some(TypeName::F64) {
+                let _ = writeln!(out, "    let {} = BigNum::from_f64({});", p.name, p.name);
+            }
+        }
         for (i, stmt) in f.body.iter().enumerate() {
             let is_last = i + 1 == f.body.len();
             if is_last {
                 if let Stmt::Expr(e) = stmt {
-                    let _ = writeln!(out, "    {}", emit_expr(e, &ctx, None, None, &param_names));
+                    let expr_s = emit_expr(e, &ctx, None, None, &param_names);
+                    if ret_is_f64 {
+                        let _ = writeln!(out, "    ({expr_s}).to_f64()");
+                    } else {
+                        let _ = writeln!(out, "    {expr_s}");
+                    }
                     continue;
                 }
             }
-            emit_stmt(&mut out, stmt, &ctx, None, &param_names, 1);
+            if ret_is_f64 {
+                if let Stmt::Return(e) = stmt {
+                    let expr_s = emit_expr(e, &ctx, None, None, &param_names);
+                    let _ = writeln!(out, "    return ({expr_s}).to_f64();");
+                    continue;
+                }
+            }
+            emit_stmt(&mut out, stmt, &ctx, None, &param_names, 1, ret_is_f64);
         }
         out.push_str("}\n\n");
     }
@@ -683,6 +791,44 @@ pub fn generate_rust(program: &Program<'_>) -> String {
     if let Some((path, _)) = ctx.saves.first() {
         let _ = writeln!(out, "pub const SAVE_PATH: &str = {};", emit_rust_str_literal(path));
     }
+
+    let tabs = ctx.tabs();
+    let schema_hash = ctx.schema_hash();
+    out.push_str("pub const SAVE_MAGIC: [u8; 4] = *b\"INZ2\";\n");
+    out.push_str("pub const SAVE_VERSION: u32 = 2;\n");
+    let _ = writeln!(out, "pub const SCHEMA_HASH: u64 = 0x{schema_hash:016x}_u64;");
+    let _ = writeln!(
+        out,
+        "pub const TABS: &[&str] = &[{}];",
+        tabs.iter().map(|t| emit_rust_str_literal(t)).collect::<Vec<_>>().join(", ")
+    );
+    let _ = writeln!(
+        out,
+        "pub const GEN_TABS: &[&str] = &[{}];",
+        ctx.generators
+            .iter()
+            .map(|g| emit_rust_str_literal(g.tab.unwrap_or("Main")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let _ = writeln!(
+        out,
+        "pub const UPG_TABS: &[&str] = &[{}];",
+        ctx.upgrades
+            .iter()
+            .map(|u| emit_rust_str_literal(u.tab.unwrap_or("Main")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let _ = writeln!(
+        out,
+        "pub const PRESTIGE_TABS: &[&str] = &[{}];",
+        ctx.prestiges
+            .iter()
+            .map(|p| emit_rust_str_literal(p.tab.unwrap_or("Main")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     let n_cur = ctx.currencies.len().max(1);
     let n_gen = ctx.generators.len().max(1);
@@ -895,7 +1041,18 @@ pub fn generate_rust(program: &Program<'_>) -> String {
          \x20   }\n\n",
     );
 
-    out.push_str("    pub fn buy_gen(&mut self, idx: usize) -> bool {\n        let cur_idx = match idx {\n");
+    // v0.2 unlock predicates for generators, upgrades, and prestige tiers.
+    out.push_str("    #[inline(always)]\n    pub fn is_gen_unlocked(&self, idx: usize) -> bool {\n        match idx {\n");
+    for (i, g) in ctx.generators.iter().enumerate() {
+        let cond = match &g.unlock {
+            Some(e) => emit_expr(e, &ctx, Some("self.gen_owned[idx]"), None, &[]),
+            None => "true".to_string(),
+        };
+        let _ = writeln!(out, "            {i} => {cond}, // {}", g.name);
+    }
+    out.push_str("            _ => false,\n        }\n    }\n\n");
+
+    out.push_str("    pub fn buy_gen(&mut self, idx: usize) -> bool {\n        if !self.is_gen_unlocked(idx) { return false; }\n        let cur_idx = match idx {\n");
     for (i, g) in ctx.generators.iter().enumerate() {
         let ci = ctx.gen_cost_cur_idx(g);
         let _ = writeln!(out, "            {i} => {ci}, // {}", g.name);
@@ -916,6 +1073,7 @@ pub fn generate_rust(program: &Program<'_>) -> String {
         "    /// Analytical O(1) geometric bulk purchase: `n = floor(log_r(1 + B*(r-1)/c0))`.\n\
          \x20   #[inline(always)]\n\
          \x20   pub fn buy_max_gen(&mut self, idx: usize) -> u64 {\n\
+         \x20       if !self.is_gen_unlocked(idx) { return 0; }\n\
          \x20       match idx {\n",
     );
     for (i, g) in ctx.generators.iter().enumerate() {
@@ -966,7 +1124,7 @@ pub fn generate_rust(program: &Program<'_>) -> String {
         "    /// Analytical O(1) geometric purchase capped at `count` levels (1x / 10x / 100x).\n\
          \x20   #[inline(always)]\n\
          \x20   pub fn buy_n_gen(&mut self, idx: usize, count: u64) -> u64 {\n\
-         \x20       if count == 0 { return 0; }\n\
+         \x20       if count == 0 || !self.is_gen_unlocked(idx) { return 0; }\n\
          \x20       if count == 1 { return if self.buy_gen(idx) { 1 } else { 0 }; }\n\
          \x20       match idx {\n",
     );
@@ -1019,11 +1177,28 @@ pub fn generate_rust(program: &Program<'_>) -> String {
     }
     out.push_str("            _ => 0,\n        }\n    }\n\n");
 
+    out.push_str("    #[inline(always)]\n    pub fn is_upg_unlocked(&self, idx: usize) -> bool {\n        match idx {\n");
+    for (i, u) in ctx.upgrades.iter().enumerate() {
+        let cond = match &u.unlock {
+            Some(e) => emit_expr(e, &ctx, Some("self.upg_level[idx]"), None, &[]),
+            None => "true".to_string(),
+        };
+        let _ = writeln!(out, "            {i} => {cond}, // {}", u.name);
+    }
+    out.push_str("            _ => false,\n        }\n    }\n\n");
+
     out.push_str("    #[inline(always)]\n    pub fn upg_cost(&self, idx: usize) -> BigNum {\n        match idx {\n");
     for (i, u) in ctx.upgrades.iter().enumerate() {
-        let expr = match &u.cost {
+        let base_expr = match &u.cost {
             Some(c) => emit_expr(&c.amount, &ctx, Some("self.upg_level[idx]"), None, &[]),
             None => "BigNum::ZERO".to_string(),
+        };
+        let expr = match &u.cost_scale {
+            Some(scale) => {
+                let s = emit_expr(scale, &ctx, Some("self.upg_level[idx]"), None, &[]);
+                format!("({base_expr}).mul(({s}).pow_f64(self.upg_level[idx] as f64))")
+            }
+            None => base_expr,
         };
         let _ = writeln!(out, "            {i} => {expr}, // {}", u.name);
     }
@@ -1034,7 +1209,7 @@ pub fn generate_rust(program: &Program<'_>) -> String {
         out.push_str("        if self.upgrades_disabled() { return false; }\n");
     }
     out.push_str(
-        "        if idx >= N_UPGRADES || self.upg_level[idx] >= self.upg_max_level(idx) { return false; }\n\
+        "        if idx >= N_UPGRADES || !self.is_upg_unlocked(idx) || self.upg_level[idx] >= self.upg_max_level(idx) { return false; }\n\
          \x20       match idx {\n",
     );
     for (i, u) in ctx.upgrades.iter().enumerate() {
@@ -1195,10 +1370,7 @@ pub fn generate_rust(program: &Program<'_>) -> String {
             .challenges
             .iter()
             .enumerate()
-            .filter_map(|(i, ch)| {
-                matches!(ch.handicap, Some(ChallengeHandicap::DisableUpgrades))
-                    .then(|| i.to_string())
-            })
+            .filter(|&(_i, ch)| matches!(ch.handicap, Some(ChallengeHandicap::DisableUpgrades))).map(|(i, _ch)| i.to_string())
             .collect();
         if disabled_indices.is_empty() {
             out.push_str(
@@ -1284,13 +1456,27 @@ pub fn generate_rust(program: &Program<'_>) -> String {
 
     // Prestige tiers (always finish with `self.recalc_all()`).
     for p in &ctx.prestiges {
+        let unlock = match &p.unlock {
+            Some(u) => emit_expr(u, &ctx, None, None, &[]),
+            None => "true".to_string(),
+        };
         let req = match &p.requires {
             Some(r) => emit_expr(r, &ctx, None, None, &[]),
             None => "true".to_string(),
         };
         let _ = writeln!(
             out,
-            "    #[inline(always)]\n    pub fn can_prestige_{}(&self) -> bool {{\n        {req}\n    }}\n",
+            "    #[inline(always)]\n    pub fn is_prestige_unlocked_{}(&self) -> bool {{\n        {unlock}\n    }}\n",
+            p.name
+        );
+        let can_expr = if p.unlock.is_some() {
+            format!("self.is_prestige_unlocked_{}() && ({req})", p.name)
+        } else {
+            req
+        };
+        let _ = writeln!(
+            out,
+            "    #[inline(always)]\n    pub fn can_prestige_{}(&self) -> bool {{\n        {can_expr}\n    }}\n",
             p.name
         );
         let _ = writeln!(out, "    pub fn prestige_{}(&mut self) -> bool {{", p.name);
@@ -1330,7 +1516,7 @@ pub fn generate_rust(program: &Program<'_>) -> String {
     let _ = writeln!(out, "    #[inline(always)]\n    pub fn tick(&mut self, {dt_name}: f64) {{");
     if let Some(tick) = ctx.tick {
         for stmt in &tick.body {
-            emit_stmt(&mut out, stmt, &ctx, Some(dt_name), &[], 2);
+            emit_stmt(&mut out, stmt, &ctx, Some(dt_name), &[], 2, false);
         }
         // Auto-tick any generator producing another generator unless `tick` assigns it explicitly.
         for (i, g) in ctx.generators.iter().enumerate() {
@@ -1478,9 +1664,10 @@ pub fn generate_rust(program: &Program<'_>) -> String {
          \x20   }\n\n",
     );
 
-    // Zero-allocation snapshot (`upg_level` u64s + stats + last_saved_unix_secs + optional chain/ach/autobuyer/challenge fields).
+    // Versioned zero-allocation snapshot: 16-byte header [magic:4][version:u32][schema_hash:u64] + SoA payload.
     let n_auto = ctx.autobuyers.len();
-    let snap_bytes = n_cur * 16
+    let snap_bytes = 16 // magic + version + schema_hash
+        + n_cur * 16
         + n_gen * 24
         + if has_chain { n_gen * 8 } else { 0 }
         + n_upg * 8
@@ -1489,6 +1676,7 @@ pub fn generate_rust(program: &Program<'_>) -> String {
         + 24 // total_ticks + total_prestiges + last_saved_unix_secs
         + if has_auto { 8 + n_auto * 8 } else { 0 }
         + if has_ch { 12 } else { 0 };
+    let _ = writeln!(out, "    pub const SNAPSHOT_HEADER_BYTES: usize = 16;");
     let _ = writeln!(out, "    pub const SNAPSHOT_BYTES: usize = {snap_bytes};");
     out.push_str(
         "    pub fn save_snapshot(&self) -> [u8; Self::SNAPSHOT_BYTES] {\n\
@@ -1497,6 +1685,9 @@ pub fn generate_rust(program: &Program<'_>) -> String {
          \x20   pub fn save_snapshot_at(&self, unix_secs: u64) -> [u8; Self::SNAPSHOT_BYTES] {\n\
          \x20       let mut buf = [0u8; Self::SNAPSHOT_BYTES];\n\
          \x20       let mut o = 0usize;\n\
+         \x20       buf[o..o + 4].copy_from_slice(&SAVE_MAGIC); o += 4;\n\
+         \x20       buf[o..o + 4].copy_from_slice(&SAVE_VERSION.to_le_bytes()); o += 4;\n\
+         \x20       buf[o..o + 8].copy_from_slice(&SCHEMA_HASH.to_le_bytes()); o += 8;\n\
          \x20       for c in &self.currencies {\n\
          \x20           buf[o..o + 8].copy_from_slice(&c.m.to_le_bytes()); o += 8;\n\
          \x20           buf[o..o + 8].copy_from_slice(&c.e.to_le_bytes()); o += 8;\n\
@@ -1547,9 +1738,16 @@ pub fn generate_rust(program: &Program<'_>) -> String {
     out.push_str(
         "        buf\n\
          \x20   }\n\n\
-         \x20   pub fn load_snapshot(&mut self, buf: &[u8; Self::SNAPSHOT_BYTES]) {\n\
-         \x20       let mut o = 0usize;\n\
+         \x20   /// Validates magic bytes, save format version, and schema hash before restoring state.\n\
+         \x20   pub fn load_snapshot(&mut self, buf: &[u8; Self::SNAPSHOT_BYTES]) -> bool {\n\
+         \x20       let mut b4 = [0u8; 4];\n\
          \x20       let mut b8 = [0u8; 8];\n\
+         \x20       if buf[0..4] != SAVE_MAGIC { return false; }\n\
+         \x20       b4.copy_from_slice(&buf[4..8]);\n\
+         \x20       if u32::from_le_bytes(b4) != SAVE_VERSION { return false; }\n\
+         \x20       b8.copy_from_slice(&buf[8..16]);\n\
+         \x20       if u64::from_le_bytes(b8) != SCHEMA_HASH { return false; }\n\
+         \x20       let mut o = 16usize;\n\
          \x20       for c in &mut self.currencies {\n\
          \x20           b8.copy_from_slice(&buf[o..o + 8]); c.m = f64::from_le_bytes(b8); o += 8;\n\
          \x20           b8.copy_from_slice(&buf[o..o + 8]); c.e = i64::from_le_bytes(b8); o += 8;\n\
@@ -1593,13 +1791,18 @@ pub fn generate_rust(program: &Program<'_>) -> String {
     }
     if has_ch {
         out.push_str(
-            "        let mut b4 = [0u8; 4];\n\
-             \x20       b4.copy_from_slice(&buf[o..o + 4]); self.active_challenge = i32::from_le_bytes(b4); o += 4;\n\
+            "        b4.copy_from_slice(&buf[o..o + 4]); self.active_challenge = i32::from_le_bytes(b4); o += 4;\n\
              \x20       b8.copy_from_slice(&buf[o..o + 8]); self.challenges_completed = u64::from_le_bytes(b8);\n",
         );
     }
     out.push_str(
         "        self.recalc_all();\n\
+         \x20       true\n\
+         \x20   }\n\n\
+         \x20   /// Validates schema compatibility, loads the snapshot, and applies `tick_many` for elapsed offline seconds.\n\
+         \x20   pub fn load_snapshot_with_offline(&mut self, buf: &[u8; Self::SNAPSHOT_BYTES], now_unix_secs: u64) -> Option<(u64, u64)> {\n\
+         \x20       if !self.load_snapshot(buf) { return None; }\n\
+         \x20       Some(self.apply_offline_catchup(now_unix_secs))\n\
          \x20   }\n\n\
          \x20   /// Applies O(1) offline catch-up from `self.last_saved_unix_secs` to `now_unix_secs`.\n\
          \x20   pub fn apply_offline_catchup(&mut self, now_unix_secs: u64) -> (u64, u64) {\n\
@@ -1628,6 +1831,7 @@ fn emit_stmt(
     dt_name: Option<&str>,
     locals: &[&str],
     indent: usize,
+    ret_is_f64: bool,
 ) {
     let pad = "    ".repeat(indent);
     match stmt {
@@ -1635,22 +1839,23 @@ fn emit_stmt(
             let _ = writeln!(out, "{pad}{}", emit_assign(a, ctx, None, dt_name, locals));
         }
         Stmt::Return(e) => {
-            let _ = writeln!(
-                out,
-                "{pad}return {};",
-                emit_expr(e, ctx, None, dt_name, locals)
-            );
+            let expr_s = emit_expr(e, ctx, None, dt_name, locals);
+            if ret_is_f64 {
+                let _ = writeln!(out, "{pad}return ({expr_s}).to_f64();");
+            } else {
+                let _ = writeln!(out, "{pad}return {expr_s};");
+            }
         }
         Stmt::If(i) => {
             let cond = emit_expr(&i.condition, ctx, None, dt_name, locals);
             let _ = writeln!(out, "{pad}if {cond} {{");
             for s in &i.then_branch {
-                emit_stmt(out, s, ctx, dt_name, locals, indent + 1);
+                emit_stmt(out, s, ctx, dt_name, locals, indent + 1, ret_is_f64);
             }
             if let Some(el) = &i.else_branch {
                 let _ = writeln!(out, "{pad}}} else {{");
                 for s in el {
-                    emit_stmt(out, s, ctx, dt_name, locals, indent + 1);
+                    emit_stmt(out, s, ctx, dt_name, locals, indent + 1, ret_is_f64);
                 }
             }
             let _ = writeln!(out, "{pad}}}");
@@ -1770,6 +1975,12 @@ fn emit_expr(
             let cnt = emit_expr(count, ctx, owned_expr, dt_name, locals);
             format!("BigNum::from_f64(self.buy_n_gen({gi}, ({cnt}).to_f64().max(0.0) as u64) as f64)")
         }
+        ExprKind::Softcap { value, start, power } => {
+            let v = emit_expr(value, ctx, owned_expr, dt_name, locals);
+            let s = emit_expr(start, ctx, owned_expr, dt_name, locals);
+            let p = emit_expr(power, ctx, owned_expr, dt_name, locals);
+            format!("({v}).softcap({s}, {p})")
+        }
         ExprKind::Member { object, field } => {
             if let ExprKind::Ident(obj_name) = object.kind {
                 if let Some(gi) = ctx.gen_idx(obj_name) {
@@ -1813,12 +2024,24 @@ fn emit_expr(
                     }
                     _ => {}
                 }
-                if ctx.has_fn(fn_name) {
+                if let Some(fdecl) = ctx.fn_decl(fn_name) {
                     let args_s: Vec<_> = args
                         .iter()
-                        .map(|a| emit_expr(a, ctx, owned_expr, dt_name, locals))
+                        .enumerate()
+                        .map(|(idx, a)| {
+                            let raw = emit_expr(a, ctx, owned_expr, dt_name, locals);
+                            if fdecl.params.get(idx).and_then(|p| p.ty) == Some(TypeName::F64) {
+                                format!("({raw}).to_f64()")
+                            } else {
+                                raw
+                            }
+                        })
                         .collect();
-                    return format!("{fn_name}({})", args_s.join(", "));
+                    let call = format!("{fn_name}({})", args_s.join(", "));
+                    if fdecl.ret_ty == Some(TypeName::F64) {
+                        return format!("BigNum::from_f64({call})");
+                    }
+                    return call;
                 }
             }
             if let ExprKind::Member { object, field } = &callee.kind {

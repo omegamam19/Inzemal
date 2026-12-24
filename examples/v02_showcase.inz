@@ -1,0 +1,60 @@
+// Inzemal v0.2 Showcase: pure fn, inline softcap(), tab grouping, cost_scale, unlock, and versioned save.
+
+fn shard_gain(gold: bignum, exp: f64) -> bignum {
+    return floor((gold / 1000) ^ exp)
+}
+
+fn rate_boost(level: f64) -> f64 {
+    return 1.0 + level * 0.25
+}
+
+currency gold: bignum = 0
+currency shards: bignum = 0
+currency mult: bignum = 1
+
+generator miner {
+    cost: 10 * 1.15 ^ owned
+    rate: softcap(1.0 * mult, start: 1e6, power: 0.65)
+    currency: gold
+}
+
+upgrade steel_bits {
+    cost: 50 gold
+    cost_scale: 2.2
+    max_level: 10
+    unlock: gold >= 25
+    effect: miner.rate *= 1.5
+}
+
+tab "Foundry" {
+    generator smelter {
+        cost: 250 * 1.2 ^ owned
+        rate: softcap(12 * rate_boost(owned), start: 1e8, power: 0.5)
+        currency: gold
+        unlock: gold >= 150
+    }
+    upgrade crucible {
+        cost: 500 gold
+        cost_scale: 3.0
+        max_level: 5
+        unlock: smelter.owned >= 1
+        effect: smelter.rate *= 2.0
+    }
+}
+
+tab "Ascension" {
+    prestige ascend {
+        requires: gold >= 1000
+        unlock: gold >= 500
+        gain: shards += shard_gain(gold, 0.5)
+        reset: [gold, miner, smelter]
+        recalc: mult = 1 + shards * 0.5
+    }
+}
+
+tick(dt: f64) {
+    gold += miner.output() * dt
+    gold += smelter.output() * dt
+}
+
+save "v02_showcase.bin"

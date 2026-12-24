@@ -258,6 +258,13 @@ impl<'src> Parser<'src> {
     pub fn parse_program(mut self) -> ParseOutput<'src> {
         let mut items = Vec::new();
         while !self.at_eof() {
+            if self.current.kind == TokenKind::KwTab {
+                if let Err(err) = self.parse_tab(&mut items) {
+                    self.errors.push(err);
+                    self.synchronize_top_level();
+                }
+                continue;
+            }
             match self.parse_item() {
                 Ok(item) => items.push(item),
                 Err(err) => {
@@ -284,10 +291,160 @@ impl<'src> Parser<'src> {
                 }
             }
         }
+        // v0.2: Enforce non-recursive pure `fn` declarations via DFS call-graph cycle detection.
+        self.check_fn_recursion(&items);
         ParseOutput {
             program: Program { items },
             errors: self.errors,
         }
+    }
+
+    fn check_fn_recursion(&mut self, items: &[Item<'src>]) {
+        let fns: Vec<&FnDecl<'src>> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Fn(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        if fns.is_empty() {
+            return;
+        }
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); fns.len()];
+        for (i, f) in fns.iter().enumerate() {
+            for s in &f.body {
+                Self::collect_fn_calls_stmt(s, &fns, &mut adj[i]);
+            }
+        }
+        let mut state = vec![0u8; fns.len()]; // 0=unvisited, 1=visiting, 2=done
+        for i in 0..fns.len() {
+            if state[i] == 0 && Self::dfs_cycle(i, &adj, &mut state) {
+                self.errors.push(ParseError::new(
+                    format!(
+                        "recursive function call detected in '{}' (Inzemal pure functions must be non-recursive and stack-only)",
+                        fns[i].name
+                    ),
+                    fns[i].span,
+                ));
+            }
+        }
+    }
+
+    fn dfs_cycle(u: usize, adj: &[Vec<usize>], state: &mut [u8]) -> bool {
+        state[u] = 1;
+        for &v in &adj[u] {
+            if state[v] == 1 {
+                return true;
+            }
+            if state[v] == 0 && Self::dfs_cycle(v, adj, state) {
+                return true;
+            }
+        }
+        state[u] = 2;
+        false
+    }
+
+    fn collect_fn_calls_stmt(stmt: &Stmt<'src>, fns: &[&FnDecl<'src>], out: &mut Vec<usize>) {
+        match stmt {
+            Stmt::Return(e) | Stmt::Expr(e) => Self::collect_fn_calls_expr(e, fns, out),
+            Stmt::Assign(a) => Self::collect_fn_calls_expr(&a.value, fns, out),
+            Stmt::If(i) => {
+                Self::collect_fn_calls_expr(&i.condition, fns, out);
+                for s in &i.then_branch {
+                    Self::collect_fn_calls_stmt(s, fns, out);
+                }
+                if let Some(el) = &i.else_branch {
+                    for s in el {
+                        Self::collect_fn_calls_stmt(s, fns, out);
+                    }
+                }
+            }
+            Stmt::Save(_) | Stmt::Load(_) => {}
+        }
+    }
+
+    fn collect_fn_calls_expr(expr: &Expr<'src>, fns: &[&FnDecl<'src>], out: &mut Vec<usize>) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(name) = callee.kind {
+                    if let Some(idx) = fns.iter().position(|f| f.name == name) {
+                        if !out.contains(&idx) {
+                            out.push(idx);
+                        }
+                    }
+                }
+                Self::collect_fn_calls_expr(callee, fns, out);
+                for a in args {
+                    Self::collect_fn_calls_expr(a, fns, out);
+                }
+            }
+            ExprKind::BuyN { count, .. } => Self::collect_fn_calls_expr(count, fns, out),
+            ExprKind::Softcap { value, start, power } => {
+                Self::collect_fn_calls_expr(value, fns, out);
+                Self::collect_fn_calls_expr(start, fns, out);
+                Self::collect_fn_calls_expr(power, fns, out);
+            }
+            ExprKind::Member { object, .. } => Self::collect_fn_calls_expr(object, fns, out),
+            ExprKind::Unary { operand, .. } => Self::collect_fn_calls_expr(operand, fns, out),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                Self::collect_fn_calls_expr(lhs, fns, out);
+                Self::collect_fn_calls_expr(rhs, fns, out);
+            }
+            ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::Ident(_) | ExprKind::BuyMax(_) => {}
+        }
+    }
+
+    fn parse_tab(&mut self, items: &mut Vec<Item<'src>>) -> Result<(), ParseError> {
+        self.advance(); // 'tab'
+        let (label, _) = self.expect_string("tab label")?;
+        self.expect(TokenKind::LBrace)?;
+        while !self.at_eof() && self.current.kind != TokenKind::RBrace {
+            match self.current.kind {
+                TokenKind::KwGenerator => match self.parse_generator() {
+                    Ok(mut g) => {
+                        g.tab = Some(label);
+                        items.push(Item::Generator(g));
+                    }
+                    Err(err) => {
+                        self.errors.push(err);
+                        self.synchronize_block_item();
+                    }
+                },
+                TokenKind::KwUpgrade => match self.parse_upgrade() {
+                    Ok(mut u) => {
+                        u.tab = Some(label);
+                        items.push(Item::Upgrade(u));
+                    }
+                    Err(err) => {
+                        self.errors.push(err);
+                        self.synchronize_block_item();
+                    }
+                },
+                TokenKind::KwPrestige => match self.parse_prestige() {
+                    Ok(mut p) => {
+                        p.tab = Some(label);
+                        items.push(Item::Prestige(p));
+                    }
+                    Err(err) => {
+                        self.errors.push(err);
+                        self.synchronize_block_item();
+                    }
+                },
+                _ => {
+                    let bad = self.current;
+                    self.errors.push(ParseError::new(
+                        format!(
+                            "unexpected {} inside tab \"{label}\" (expected generator, upgrade, or prestige)",
+                            bad.kind.label()
+                        ),
+                        bad.span,
+                    ));
+                    self.synchronize_block_item();
+                }
+            }
+        }
+        self.expect(TokenKind::RBrace)?;
+        Ok(())
     }
 
     fn parse_item(&mut self) -> Result<Item<'src>, ParseError> {
@@ -307,7 +464,7 @@ impl<'src> Parser<'src> {
             TokenKind::KwLoad => self.parse_persist().map(Item::Load),
             _ => Err(ParseError::new(
                 format!(
-                    "expected top-level declaration (currency, fn, generator, upgrade, softcap, milestone, achievement, autobuyer, challenge, prestige, tick, save, load), found {}",
+                    "expected top-level declaration (currency, fn, tab, generator, upgrade, softcap, milestone, achievement, autobuyer, challenge, prestige, tick, save, load), found {}",
                     self.current.kind.label()
                 ),
                 self.current.span,
@@ -685,6 +842,7 @@ impl<'src> Parser<'src> {
         let mut currency = None;
         let mut cost_currency = None;
         let mut produces = None;
+        let mut unlock = None;
 
         while !self.at_eof() && self.current.kind != TokenKind::RBrace {
             let field_tok = self.current;
@@ -718,10 +876,15 @@ impl<'src> Parser<'src> {
                     let (target, _) = self.expect_ident("produced currency or generator")?;
                     produces = Some(target);
                 }
+                TokenKind::KwUnlock => {
+                    self.advance();
+                    self.expect(TokenKind::Colon)?;
+                    unlock = Some(self.parse_expr(0)?);
+                }
                 _ => {
                     self.errors.push(ParseError::new(
                         format!(
-                            "unexpected field {} in generator '{name}' (expected cost, rate, currency, cost_currency, or produces)",
+                            "unexpected field {} in generator '{name}' (expected cost, rate, currency, cost_currency, produces, or unlock)",
                             field_tok.kind.label()
                         ),
                         field_tok.span,
@@ -740,6 +903,8 @@ impl<'src> Parser<'src> {
             currency,
             cost_currency,
             produces,
+            unlock,
+            tab: None,
             span: start.merge(end),
         })
     }
@@ -751,6 +916,8 @@ impl<'src> Parser<'src> {
 
         let mut cost = None;
         let mut max_level = None;
+        let mut cost_scale = None;
+        let mut unlock = None;
         let mut effect = None;
 
         while !self.at_eof() && self.current.kind != TokenKind::RBrace {
@@ -802,6 +969,16 @@ impl<'src> Parser<'src> {
                         }
                     }
                 }
+                TokenKind::KwCostScale => {
+                    self.advance();
+                    self.expect(TokenKind::Colon)?;
+                    cost_scale = Some(self.parse_expr(0)?);
+                }
+                TokenKind::KwUnlock => {
+                    self.advance();
+                    self.expect(TokenKind::Colon)?;
+                    unlock = Some(self.parse_expr(0)?);
+                }
                 TokenKind::KwEffect => {
                     self.advance();
                     self.expect(TokenKind::Colon)?;
@@ -810,7 +987,7 @@ impl<'src> Parser<'src> {
                 _ => {
                     self.errors.push(ParseError::new(
                         format!(
-                            "unexpected field {} in upgrade '{name}' (expected cost, max_level, or effect)",
+                            "unexpected field {} in upgrade '{name}' (expected cost, max_level, cost_scale, unlock, or effect)",
                             field_tok.kind.label()
                         ),
                         field_tok.span,
@@ -826,7 +1003,10 @@ impl<'src> Parser<'src> {
             name,
             cost,
             max_level,
+            cost_scale,
+            unlock,
             effect,
+            tab: None,
             span: start.merge(end),
         })
     }
@@ -837,6 +1017,7 @@ impl<'src> Parser<'src> {
         self.expect(TokenKind::LBrace)?;
 
         let mut requires = None;
+        let mut unlock = None;
         let mut gain = None;
         let mut reset = Vec::new();
         let mut recalc = None;
@@ -848,6 +1029,11 @@ impl<'src> Parser<'src> {
                     self.advance();
                     self.expect(TokenKind::Colon)?;
                     requires = Some(self.parse_expr(0)?);
+                }
+                TokenKind::KwUnlock => {
+                    self.advance();
+                    self.expect(TokenKind::Colon)?;
+                    unlock = Some(self.parse_expr(0)?);
                 }
                 TokenKind::KwGain => {
                     self.advance();
@@ -867,7 +1053,7 @@ impl<'src> Parser<'src> {
                 _ => {
                     self.errors.push(ParseError::new(
                         format!(
-                            "unexpected field {} in prestige '{name}' (expected requires, gain, reset, or recalc)",
+                            "unexpected field {} in prestige '{name}' (expected requires, unlock, gain, reset, or recalc)",
                             field_tok.kind.label()
                         ),
                         field_tok.span,
@@ -882,9 +1068,11 @@ impl<'src> Parser<'src> {
         Ok(PrestigeDecl {
             name,
             requires,
+            unlock,
             gain,
             reset,
             recalc,
+            tab: None,
             span: start.merge(end),
         })
     }
@@ -1203,6 +1391,32 @@ impl<'src> Parser<'src> {
                         count: Box::new(count),
                     },
                     span: start.merge(end),
+                })
+            }
+            TokenKind::KwSoftcap => {
+                let start_span = self.advance().span;
+                self.expect(TokenKind::LParen)?;
+                let value = self.parse_expr(0)?;
+                self.expect(TokenKind::Comma)?;
+                if matches!(self.current.kind, TokenKind::Ident("start") | TokenKind::KwStartsAt) {
+                    self.advance();
+                    self.expect(TokenKind::Colon)?;
+                }
+                let start = self.parse_expr(0)?;
+                self.expect(TokenKind::Comma)?;
+                if matches!(self.current.kind, TokenKind::KwPower) {
+                    self.advance();
+                    self.expect(TokenKind::Colon)?;
+                }
+                let power = self.parse_expr(0)?;
+                let end = self.expect(TokenKind::RParen)?.span;
+                Ok(Expr {
+                    kind: ExprKind::Softcap {
+                        value: Box::new(value),
+                        start: Box::new(start),
+                        power: Box::new(power),
+                    },
+                    span: start_span.merge(end),
                 })
             }
             TokenKind::Minus => {

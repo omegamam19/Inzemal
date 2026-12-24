@@ -41,7 +41,7 @@ impl Span {
     }
 
     #[inline]
-    pub fn slice<'src>(self, src: &'src str) -> &'src str {
+    pub fn slice(self, src: &str) -> &str {
         &src[self.start as usize..self.end as usize]
     }
 }
@@ -69,6 +69,7 @@ pub enum TokenKind<'src> {
     KwAchievement,
     KwAutobuyer,
     KwChallenge,
+    KwTab,
     KwBuyMax,
     KwBuyN,
 
@@ -79,10 +80,12 @@ pub enum TokenKind<'src> {
     // Schema field keywords
     KwCost,
     KwCostCurrency,
+    KwCostScale,
     KwRate,
     KwProduces,
     KwEffect,
     KwMaxLevel,
+    KwUnlock,
     KwRequires,
     KwGain,
     KwReset,
@@ -172,16 +175,19 @@ impl<'src> TokenKind<'src> {
             Self::KwAchievement => "'achievement'",
             Self::KwAutobuyer => "'autobuyer'",
             Self::KwChallenge => "'challenge'",
+            Self::KwTab => "'tab'",
             Self::KwBuyMax => "'buy_max'",
             Self::KwBuyN => "'buy_n'",
             Self::KwIf => "'if'",
             Self::KwElse => "'else'",
             Self::KwCost => "'cost'",
             Self::KwCostCurrency => "'cost_currency'",
+            Self::KwCostScale => "'cost_scale'",
             Self::KwRate => "'rate'",
             Self::KwProduces => "'produces'",
             Self::KwEffect => "'effect'",
             Self::KwMaxLevel => "'max_level'",
+            Self::KwUnlock => "'unlock'",
             Self::KwRequires => "'requires'",
             Self::KwGain => "'gain'",
             Self::KwReset => "'reset'",
@@ -255,6 +261,7 @@ impl<'src> TokenKind<'src> {
                 | Self::KwAchievement
                 | Self::KwAutobuyer
                 | Self::KwChallenge
+                | Self::KwTab
         )
     }
 
@@ -266,11 +273,13 @@ impl<'src> TokenKind<'src> {
             Self::Ident(name) => Some(name),
             Self::KwCost => Some("cost"),
             Self::KwCostCurrency => Some("cost_currency"),
+            Self::KwCostScale => Some("cost_scale"),
             Self::KwRate => Some("rate"),
             Self::KwCurrency => Some("currency"),
             Self::KwProduces => Some("produces"),
             Self::KwEffect => Some("effect"),
             Self::KwMaxLevel => Some("max_level"),
+            Self::KwUnlock => Some("unlock"),
             Self::KwRequires => Some("requires"),
             Self::KwGain => Some("gain"),
             Self::KwReset => Some("reset"),
@@ -649,16 +658,19 @@ impl<'src> Lexer<'src> {
             "achievement" => TokenKind::KwAchievement,
             "autobuyer" => TokenKind::KwAutobuyer,
             "challenge" => TokenKind::KwChallenge,
+            "tab" => TokenKind::KwTab,
             "buy_max" => TokenKind::KwBuyMax,
             "buy_n" => TokenKind::KwBuyN,
             "if" => TokenKind::KwIf,
             "else" => TokenKind::KwElse,
             "cost" => TokenKind::KwCost,
             "cost_currency" => TokenKind::KwCostCurrency,
+            "cost_scale" => TokenKind::KwCostScale,
             "rate" => TokenKind::KwRate,
             "produces" => TokenKind::KwProduces,
             "effect" => TokenKind::KwEffect,
             "max_level" => TokenKind::KwMaxLevel,
+            "unlock" => TokenKind::KwUnlock,
             "requires" => TokenKind::KwRequires,
             "gain" => TokenKind::KwGain,
             "reset" => TokenKind::KwReset,

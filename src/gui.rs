@@ -1,4 +1,4 @@
-﻿//! Standalone native GUI emitter (`eframe`/`egui` 0.29) for `inzemal build`.
+//! Standalone native GUI emitter (`eframe`/`egui` 0.29) for `inzemal build`.
 //!
 //! Generates a complete, warning-free, dark-themed tabbed `src/main.rs` and
 //! `Cargo.toml` wrapping the SoA `GameState` emitted by [`crate::codegen::generate_rust`]:
@@ -225,6 +225,7 @@ pub fn generate_gui_rust(program: &Program<'_>, title: &str) -> String {
          \x20   last_frame: Instant,\n\
          \x20   fps: f64,\n\
          \x20   active_tab: ActiveTab,\n\
+         \x20   ui_tab_idx: usize,\n\
          \x20   notation: Notation,\n\
          \x20   buy_amount: BuyAmount,\n\
          \x20   offline_banner: Option<OfflineBanner>,\n\
@@ -244,6 +245,7 @@ pub fn generate_gui_rust(program: &Program<'_>, title: &str) -> String {
          \x20           last_frame: Instant::now(),\n\
          \x20           fps: 60.0,\n\
          \x20           active_tab: ActiveTab::Generators,\n\
+         \x20           ui_tab_idx: 0,\n\
          \x20           notation: Notation::Standard,\n\
          \x20           buy_amount: BuyAmount::One,\n\
          \x20           offline_banner: None,\n\
@@ -259,15 +261,20 @@ pub fn generate_gui_rust(program: &Program<'_>, title: &str) -> String {
          \x20       app\n\
          \x20   }\n\n\
          \x20   fn load_with_offline(&mut self, buf: &[u8; GameState::SNAPSHOT_BYTES]) {\n\
-         \x20       self.state.load_snapshot(buf);\n\
          \x20       let before = self.state.currencies[0];\n\
          \x20       let now_secs = unix_secs_now();\n\
-         \x20       let (elapsed_secs, steps) = self.state.apply_offline_catchup(now_secs);\n\
-         \x20       if elapsed_secs >= 2 && steps > 0 {\n\
-         \x20           let gain = self.state.currencies[0].sub(before);\n\
-         \x20           self.offline_banner = Some(OfflineBanner { elapsed_secs, steps, gain });\n\
+         \x20       match self.state.load_snapshot_with_offline(buf, now_secs) {\n\
+         \x20           Some((elapsed_secs, steps)) => {\n\
+         \x20               if elapsed_secs >= 2 && steps > 0 {\n\
+         \x20                   let gain = self.state.currencies[0].sub(before);\n\
+         \x20                   self.offline_banner = Some(OfflineBanner { elapsed_secs, steps, gain });\n\
+         \x20               }\n\
+         \x20               self.status = format!(\"Loaded {SAVE_FILE}\");\n\
+         \x20           }\n\
+         \x20           None => {\n\
+         \x20               self.status = format!(\"Incompatible save schema in {SAVE_FILE}\");\n\
+         \x20           }\n\
          \x20       }\n\
-         \x20       self.status = format!(\"Loaded {SAVE_FILE}\");\n\
          \x20   }\n\
          }\n\n\
          impl eframe::App for InzemalApp {\n\
@@ -368,7 +375,7 @@ pub fn generate_gui_rust(program: &Program<'_>, title: &str) -> String {
          \x20           if let Some(banner) = &self.offline_banner {\n\
          \x20               egui::Frame::group(ui.style())\n\
          \x20                   .fill(egui::Color32::from_rgb(30, 41, 59))\n\
-         \x20                   .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(217, 119, 6)))\n\
+         \x20                   .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(217, 119, 6)))\n\
          \x20                   .show(ui, |ui| {\n\
          \x20                       ui.horizontal(|ui| {\n\
          \x20                           let g_str = banner.gain.format_stack(self.notation, &mut fmt_c);\n\
@@ -387,7 +394,18 @@ pub fn generate_gui_rust(program: &Program<'_>, title: &str) -> String {
 
     if !generators.is_empty() {
         out.push_str(
-            "                        for (i, name) in GEN_NAMES.iter().enumerate() {\n\
+            "                        if game::TABS.len() > 1 {\n\
+             \x20                           ui.horizontal_wrapped(|ui| {\n\
+             \x20                               for (ti, label) in game::TABS.iter().enumerate() {\n\
+             \x20                                   ui.selectable_value(&mut self.ui_tab_idx, ti, *label);\n\
+             \x20                               }\n\
+             \x20                           });\n\
+             \x20                           ui.add_space(4.0);\n\
+             \x20                       }\n\
+             \x20                       let cur_tab = game::TABS.get(self.ui_tab_idx).copied().unwrap_or(\"Main\");\n\
+             \x20                       for (i, name) in GEN_NAMES.iter().enumerate() {\n\
+             \x20                           if game::GEN_TABS[i] != cur_tab { continue; }\n\
+             \x20                           if !self.state.is_gen_unlocked(i) { continue; }\n\
              \x20                           let out_bn = self.state.gen_output(i);\n\
              \x20                           let cost_bn = self.state.gen_cost(i);\n\
              \x20                           let out_s = out_bn.format_stack(self.notation, &mut fmt_a);\n\
@@ -421,11 +439,12 @@ pub fn generate_gui_rust(program: &Program<'_>, title: &str) -> String {
     }
 
     if !prestiges.is_empty() {
-        out.push_str("                        ui.add_space(10.0);\n                        ui.heading(\"Prestige\");\n                        ui.horizontal_wrapped(|ui| {\n");
-        for p in &prestiges {
+        out.push_str("                        let cur_tab_p = game::TABS.get(self.ui_tab_idx).copied().unwrap_or(\"Main\");\n                        ui.add_space(10.0);\n                        ui.heading(\"Prestige\");\n                        ui.horizontal_wrapped(|ui| {\n");
+        for (pi, p) in prestiges.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "                            if ui.add_enabled(self.state.can_prestige_{}(), egui::Button::new({})).clicked() {{ let _ = self.state.prestige_{}(); }}",
+                "                            if game::PRESTIGE_TABS[{pi}] == cur_tab_p && self.state.is_prestige_unlocked_{}() {{ if ui.add_enabled(self.state.can_prestige_{}(), egui::Button::new({})).clicked() {{ let _ = self.state.prestige_{}(); }} }}",
+                p.name,
                 p.name,
                 esc_rust(&format!("Prestige: {}", p.name)),
                 p.name
@@ -446,6 +465,7 @@ pub fn generate_gui_rust(program: &Program<'_>, title: &str) -> String {
              \x20                           ui.colored_label(egui::Color32::from_rgb(245, 158, 11), \"Upgrades disabled by active challenge\");\n\
              \x20                       }\n\
              \x20                       for (i, name) in UPG_NAMES.iter().enumerate() {\n\
+             \x20                           if !self.state.is_upg_unlocked(i) { continue; }\n\
              \x20                           let lv = self.state.upg_level[i];\n\
              \x20                           let max_lv = self.state.upg_max_level(i);\n\
              \x20                           let cost_bn = self.state.upg_cost(i);\n\

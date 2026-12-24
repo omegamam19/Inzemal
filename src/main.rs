@@ -1,4 +1,4 @@
-﻿//! CLI runner for `inzemal-core` (Lexer/Parser, SoA Rust Codegen, Native GUI Builder).
+//! CLI runner for `inzemal-core` (Lexer/Parser, SoA Rust Codegen, Native GUI Builder).
 //!
 //! Usage:
 //!   inzemal                            # parses built-in examples/mini_game.inz
@@ -19,7 +19,7 @@ use inzemal_core::{
     Lexer, Span,
 };
 
-const DEFAULT_SCRIPT: &str = include_str!("../examples/counter.inz");
+const DEFAULT_SCRIPT: &str = include_str!("../examples/mini_game.inz");
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();

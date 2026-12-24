@@ -27,7 +27,7 @@ mod tests {
     use super::*;
     use crate::ast::{BinaryOp, ExprKind, Item, Stmt, TypeName};
 
-    const MINI_GAME: &str = include_str!("../tests/fixtures/mini_game.inz");
+    const MINI_GAME: &str = include_str!("../examples/mini_game.inz");
 
     #[test]
     fn stack_type_sizes_are_pinned() {
@@ -69,7 +69,7 @@ mod tests {
 
     #[test]
     fn parses_canonical_mini_game_cleanly() {
-        assert!(MINI_GAME.lines().count() >= 25);
+        assert_eq!(MINI_GAME.lines().count(), 25);
         let out = parse(MINI_GAME);
         assert!(out.errors.is_empty(), "unexpected errors: {:?}", out.errors);
         assert_eq!(out.program.items.len(), 9);
@@ -293,7 +293,7 @@ tick(dt: f64) {
 
     #[test]
     fn incremental_full_parses_and_emits_step4_features() {
-        const FULL: &str = include_str!("../tests/fixtures/incremental_full.inz");
+        const FULL: &str = include_str!("../examples/incremental_full.inz");
         let out = parse(FULL);
         assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
         let rs = generate_rust(&out.program);
@@ -549,7 +549,7 @@ fn combo(v: bignum) -> bignum {
 
     #[test]
     fn multitier_8_parses_and_emits_chain_autobuyers_and_challenge() {
-        const MULTITIER: &str = include_str!("../tests/fixtures/multitier_8.inz");
+        const MULTITIER: &str = include_str!("../examples/multitier_8.inz");
         let out = parse(MULTITIER);
         assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
         let rs = generate_rust(&out.program);
@@ -565,7 +565,7 @@ fn combo(v: bignum) -> bignum {
 
     #[test]
     fn emits_standalone_egui_gui_and_cargo_toml() {
-        const MULTITIER: &str = include_str!("../tests/fixtures/multitier_8.inz");
+        const MULTITIER: &str = include_str!("../examples/multitier_8.inz");
         let out = parse(MULTITIER);
         assert!(out.errors.is_empty());
         let main_rs = generate_gui_rust(&out.program, "multitier_8");
@@ -604,12 +604,12 @@ fn combo(v: bignum) -> bignum {
 
     #[test]
     fn gui_fixes_interval_and_brace_escaping() {
-        const MULTITIER: &str = include_str!("../tests/fixtures/multitier_8.inz");
+        const MULTITIER: &str = include_str!("../examples/multitier_8.inz");
         let out = parse(MULTITIER);
         assert!(out.errors.is_empty());
         let rs = generate_rust(&out.program);
         let main_rs = generate_gui_rust(&out.program, "multitier_8");
-        assert!(!rs.contains("Some("), "codegen must unwrap Option<f64> interval");
+        assert!(!rs.contains("Some(0.1"), "codegen must unwrap Option<f64> interval");
         assert!(!main_rs.contains(")_f64"), "gui must unwrap Option<f64> interval");
         assert!(main_rs.contains("0.1_f64"), "gui must emit unwrapped f64 interval");
         assert!(rs.contains("#![allow(dead_code, unused_variables, unused_mut, non_snake_case)]"));
@@ -677,7 +677,7 @@ tick(dt: f64) {
 
     #[test]
     fn emits_standalone_single_file_web_html() {
-        const MULTITIER: &str = include_str!("../tests/fixtures/multitier_8.inz");
+        const MULTITIER: &str = include_str!("../examples/multitier_8.inz");
         let out = parse(MULTITIER);
         assert!(out.errors.is_empty());
         let html = generate_web_html(&out.program, "multitier_8");
@@ -687,5 +687,161 @@ tick(dt: f64) {
         assert!(html.contains("logarithmic"));
         assert!(html.contains("buy_n") || html.contains("buyN("));
         assert!(html.contains("first_boost"));
+    }
+
+    #[test]
+    fn v02_pure_fn_f64_interop_and_no_recursion() {
+        let ok_src = r#"
+fn scale_bonus(x: bignum, exp: f64) -> f64 {
+    if x >= 10 {
+        return x ^ exp
+    }
+    return 1.0
+}
+currency gold: bignum = 100
+generator miner {
+    cost: 10 * 1.15 ^ owned
+    rate: scale_bonus(gold, 0.5)
+    currency: gold
+}
+"#;
+        let out = parse(ok_src);
+        assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
+        let rs = generate_rust(&out.program);
+        assert!(rs.contains("#[inline(always)]\npub fn scale_bonus(x: BigNum, exp: f64) -> f64"));
+        assert!(rs.contains("let exp = BigNum::from_f64(exp);"));
+        assert!(rs.contains(".to_f64();"));
+        assert!(rs.contains("BigNum::from_f64(scale_bonus("));
+
+        let rec_src = r#"
+fn ping(x: bignum) -> bignum {
+    return pong(x)
+}
+fn pong(x: bignum) -> bignum {
+    return ping(x)
+}
+currency gold: bignum = 0
+"#;
+        let rec_out = parse(rec_src);
+        assert!(
+            rec_out.errors.iter().any(|e| e.message.to_lowercase().contains("recurs")),
+            "expected recursion error, got: {:?}",
+            rec_out.errors
+        );
+    }
+
+    #[test]
+    fn v02_softcap_expression_and_bignum_math() {
+        let v = BigNum::from_f64(1000.0);
+        let st = BigNum::from_f64(100.0);
+        let capped = v.softcap(st, BigNum::from_f64(0.5));
+        assert!((capped.to_f64() - 316.227766).abs() < 0.01, "got {}", capped.to_f64());
+
+        let under = BigNum::from_f64(50.0).softcap(st, BigNum::from_f64(0.5));
+        assert!((under.to_f64() - 50.0).abs() < 1e-6);
+
+        let src = r#"
+currency gold: bignum = 0
+generator miner {
+    cost: 10 * 1.15 ^ owned
+    rate: softcap(10 + owned * 2, start: 50, power: 0.5)
+    currency: gold
+}
+"#;
+        let out = parse(src);
+        assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
+        let rs = generate_rust(&out.program);
+        assert!(rs.contains(".softcap("));
+        let html = generate_web_html(&out.program, "softcap_test");
+        assert!(html.contains("\"k\":\"sc\""));
+        assert!(html.contains("softcapVal("));
+    }
+
+    #[test]
+    fn v02_tabs_cost_scale_and_unlock_gating() {
+        let src = r#"
+currency gold: bignum = 0
+currency shards: bignum = 0
+
+generator starter {
+    cost: 10 * 1.15 ^ owned
+    rate: 1
+    currency: gold
+}
+
+tab "Automation" {
+    generator bot {
+        cost: 100 * 1.2 ^ owned
+        rate: 5
+        currency: gold
+        unlock: gold >= 50
+    }
+    upgrade turbo {
+        cost: 200 gold
+        cost_scale: 2.5
+        max_level: 10
+        unlock: bot.owned >= 1
+        effect: bot.rate *= 2
+    }
+}
+
+tab "Prestige" {
+    prestige ascend {
+        requires: gold >= 1000
+        unlock: gold >= 500
+        gain: shards += floor((gold / 1000) ^ 0.5)
+        reset: [gold, starter, bot]
+    }
+}
+"#;
+        let out = parse(src);
+        assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
+        let rs = generate_rust(&out.program);
+        for snippet in [
+            "pub const TABS: &[&str] = &[\"Main\", \"Automation\", \"Prestige\"];",
+            "pub const GEN_TABS: &[&str] = &[\"Main\", \"Automation\"];",
+            "pub const UPG_TABS: &[&str] = &[\"Automation\"];",
+            "pub const PRESTIGE_TABS: &[&str] = &[\"Prestige\"];",
+            "pub fn is_gen_unlocked(&self, idx: usize) -> bool",
+            "pub fn is_upg_unlocked(&self, idx: usize) -> bool",
+            "pub fn is_prestige_unlocked_ascend(&self) -> bool",
+            "if !self.is_gen_unlocked(idx) { return false; }",
+        ] {
+            assert!(rs.contains(snippet), "missing `{snippet}`");
+        }
+        let main_rs = generate_gui_rust(&out.program, "v02_tabs");
+        assert!(main_rs.contains("game::TABS"));
+        assert!(main_rs.contains("is_gen_unlocked"));
+        assert!(main_rs.contains("is_upg_unlocked"));
+        let html = generate_web_html(&out.program, "v02_tabs");
+        assert!(html.contains("\"Automation\""));
+        assert!(html.contains("\"Prestige\""));
+        assert!(html.contains("uCost("));
+        assert!(html.contains("isUnl("));
+    }
+
+    #[test]
+    fn v02_versioned_snapshot_header_and_offline() {
+        const MINI: &str = include_str!("../examples/mini_game.inz");
+        let out = parse(MINI);
+        assert!(out.errors.is_empty());
+        let rs = generate_rust(&out.program);
+        for snippet in [
+            "pub const SAVE_MAGIC: [u8; 4] = *b\"INZ2\";",
+            "pub const SAVE_VERSION: u32 = 2;",
+            "pub const SCHEMA_HASH: u64 =",
+            "pub fn load_snapshot(&mut self, buf: &[u8; Self::SNAPSHOT_BYTES]) -> bool",
+            "if buf[0..4] != SAVE_MAGIC { return false; }",
+            "if u32::from_le_bytes(b4) != SAVE_VERSION { return false; }",
+            "if u64::from_le_bytes(b8) != SCHEMA_HASH { return false; }",
+            "pub fn load_snapshot_with_offline(&mut self, buf: &[u8; Self::SNAPSHOT_BYTES], now_unix_secs: u64) -> Option<(u64, u64)>",
+        ] {
+            assert!(rs.contains(snippet), "missing `{snippet}`");
+        }
+        let main_rs = generate_gui_rust(&out.program, "mini_game");
+        assert!(main_rs.contains("load_snapshot_with_offline"));
+        let html = generate_web_html(&out.program, "mini_game");
+        assert!(html.contains("\"saveVersion\":2"));
+        assert!(html.contains("Incompatible save schema"));
     }
 }

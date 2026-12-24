@@ -1,0 +1,121 @@
+// 8-Tier Antimatter Dimensions-style Generator Chain (Step 6)
+// Demonstrates generator-producing generators, repeatable upgrades,
+// softcaps, milestones, autobuyers, challenges, and built-in math.
+
+currency antimatter: bignum = 10
+currency boosts: bignum = 0
+currency mult: bignum = 1
+
+generator dim1 {
+    cost: 10 * 1e3 ^ owned
+    rate: 1.0 * mult
+    cost_currency: antimatter
+    produces: antimatter
+}
+generator dim2 {
+    cost: 100 * 1e4 ^ owned
+    rate: 0.5 * mult
+    cost_currency: antimatter
+    produces: dim1
+}
+generator dim3 {
+    cost: 1e4 * 1e5 ^ owned
+    rate: 0.25 * mult
+    cost_currency: antimatter
+    produces: dim2
+}
+generator dim4 {
+    cost: 1e6 * 1e6 ^ owned
+    rate: 0.2 * mult
+    cost_currency: antimatter
+    produces: dim3
+}
+generator dim5 {
+    cost: 1e9 * 1e8 ^ owned
+    rate: 0.15 * mult
+    cost_currency: antimatter
+    produces: dim4
+}
+generator dim6 {
+    cost: 1e13 * 1e10 ^ owned
+    rate: 0.12 * mult
+    cost_currency: antimatter
+    produces: dim5
+}
+generator dim7 {
+    cost: 1e18 * 1e12 ^ owned
+    rate: 0.1 * mult
+    cost_currency: antimatter
+    produces: dim6
+}
+generator dim8 {
+    cost: 1e24 * 1e15 ^ owned
+    rate: 0.08 * mult
+    cost_currency: antimatter
+    produces: dim7
+}
+
+upgrade tickspeed {
+    cost: 1e3 * 10 ^ owned antimatter
+    max_level: 50
+    effect: dim1.rate *= 1.12
+}
+
+softcap am_softcap {
+    target: antimatter
+    starts_at: 1e308
+    power: 0.75
+}
+
+milestone first_million {
+    requires: antimatter >= 1e6
+    effect: dim1.rate *= 2.0
+}
+
+milestone auto_tier_unlock {
+    requires: antimatter >= 1e12
+    effect: dim2.rate *= 2.0
+}
+
+achievement million_am {
+    requires: antimatter >= 1e6
+    effect: dim1.rate *= 1.5
+}
+
+achievement first_boost {
+    requires: total_prestiges >= 1
+    effect: dim1.rate *= 3.0
+}
+
+autobuyer auto_dim1 {
+    target: dim1
+    interval: 0.1
+    mode: max
+    unlocked_by: first_million
+}
+
+autobuyer auto_dim2 {
+    target: dim2
+    interval: 0.25
+    mode: single
+    unlocked_by: auto_tier_unlock
+}
+
+challenge slow_dimensions {
+    goal: antimatter >= 1e18
+    handicap: rate_pow: 0.5
+    reward: dim1.rate *= 10.0
+}
+
+prestige dim_boost {
+    requires: antimatter >= 1e20
+    gain: boosts += floor(clamp(log10(max(antimatter, 1)) / 20, 1, 1e6))
+    reset: [antimatter, dim1, dim2, dim3, dim4, dim5, dim6, dim7, dim8, tickspeed]
+    recalc: mult = exp10(boosts * 0.5)
+}
+
+tick(dt: f64) {
+    antimatter += dim1.output() * dt
+}
+
+save "multitier_8.bin" [antimatter, boosts, mult, dim1, dim2, dim3, dim4, dim5, dim6, dim7, dim8, tickspeed]

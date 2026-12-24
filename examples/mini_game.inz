@@ -1,0 +1,25 @@
+currency gold: bignum = 0
+currency shards: bignum = 0
+currency mult: bignum = 1
+generator miner {
+    cost: 10 * 1.15 ^ owned
+    rate: 1.0 * mult
+    currency: gold
+}
+generator drill {
+    cost: 1e12 * 1.22 ^ owned
+    rate: 2.5e9 * mult
+    currency: gold
+}
+upgrade steel_bits {
+    cost: 250 gold
+    effect: miner.rate *= 2.0
+}
+prestige ascend {
+    requires: gold >= 1e500
+    gain: shards += floor((gold / 1e500) ^ 0.5)
+    reset: [gold, miner, drill, steel_bits]
+    recalc: mult = 1 + shards * 0.25
+}
+tick(dt: f64) { gold += (miner.output() + drill.output()) * dt }
+save "slot0.bin" [gold, shards, mult, miner, drill, steel_bits]
